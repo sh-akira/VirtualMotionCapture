@@ -103,6 +103,13 @@ namespace VMC.Tests
     {
         public static bool IsRunning { get; private set; }
 
+        /// <summary>
+        /// シナリオのコルーチンが最後に1歩進んだ時刻(Time.realtimeSinceStartup)。
+        /// WaitForEndOfFrame等のUnity側の待ちから戻らない場合はDrive内のタイムアウト判定も回らないため、
+        /// 外側(VMCTestBatchWatchdog)から止まっていないかを見るのに使う。
+        /// </summary>
+        public static float LastProgressRealtime { get; private set; }
+
         private VMCTestRequest request;
 
         /// <summary>
@@ -140,6 +147,8 @@ namespace VMC.Tests
             new Scenario_VMCProtocolSpecCompliance(),
             new Scenario_VMCProtocolControlMessages(),
             new Scenario_MotionVrmaRoundTrip(),
+            new Scenario_MotionRecordRootMotion(),
+            new Scenario_MotionPlaybackRoot(),
             new Scenario_SettingsSaveLoad(),
             new Scenario_ModelSwitch(),
             new Scenario_PipeCommandsSerialization(),
@@ -159,6 +168,7 @@ namespace VMC.Tests
         private IEnumerator Start()
         {
             IsRunning = true;
+            LastProgressRealtime = Time.realtimeSinceStartup;
             var results = new List<VMCTestResult>();
 
             try
@@ -201,7 +211,14 @@ namespace VMC.Tests
             {
                 var failed = results.Any(d => d.Passed == false && d.Skipped == false);
                 Debug.Log($"[VMCTest] 終了します (exit code {(failed ? 1 : 0)})");
+#if UNITY_EDITOR
+                //コマンドラインからEditorで実行した場合(VMCTestEditorMenu.RunFromCommandLine)はEditorごと終了する
+                //(EditorではApplication.Quitが効かない。Editorメニューからの実行はQuitWhenFinished=falseなのでここに来ない)
+                UnityEditor.EditorApplication.Exit(failed ? 1 : 0);
+                yield break;
+#else
                 Application.Quit(failed ? 1 : 0);
+#endif
             }
         }
 
@@ -272,6 +289,7 @@ namespace VMC.Tests
 
             while (stack.Count > 0)
             {
+                LastProgressRealtime = Time.realtimeSinceStartup;
                 if (Time.realtimeSinceStartup > deadlineRealtime)
                 {
                     onError(new TimeoutException($"制限時間を超えたため中断しました。止まった工程: {currentStep()}"));

@@ -615,6 +615,21 @@ namespace VMC
 
         #region 自動テスト用フック
 
+        /// <summary>テスト用: 現在の再生設定(コントロールパネルへ送るのと同じ内容)</summary>
+        internal PipeCommands.Motion_SetSetting Test_CreateSettingCommand() => CreateSettingCommand();
+
+        /// <summary>テスト用: コントロールパネルから設定を受け取ったときと同じ経路で再生設定を適用する</summary>
+        internal void Test_ApplySetting(PipeCommands.Motion_SetSetting setting) => SetSetting(setting);
+
+        /// <summary>テスト用: コントロールパネルからファイルを追加したときと同じく、一覧に登録だけする(実体は初回再生時に読み込む)</summary>
+        internal async Task Test_AddMotionAsync(string path) => await LoadMotionAsync(path);
+
+        /// <summary>テスト用: 実体が読み込み済みか</summary>
+        internal bool Test_IsLoaded(string path) => entries.FirstOrDefault(m => m.FilePath == path)?.Loaded != null;
+
+        /// <summary>テスト用: 再生中か</summary>
+        internal bool Test_IsPlaying => state == PlayState.Playing;
+
         /// <summary>登録済みモーションのフレーム数</summary>
         internal int Test_GetFrameCount(string path)
         {
