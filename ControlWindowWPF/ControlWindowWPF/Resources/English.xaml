@@ -255,6 +255,8 @@
     <system:String x:Key="MotionPlaybackWindow_Eye">Eye bones</system:String>
     <system:String x:Key="MotionPlaybackWindow_ApplyExpression">Apply expressions</system:String>
     <system:String x:Key="MotionPlaybackWindow_ApplyLookAt">Apply LookAt</system:String>
+    <system:String x:Key="MotionPlaybackWindow_PlayInPlace">Play in place</system:String>
+    <system:String x:Key="MotionPlaybackWindow_PlayInPlace_ToolTip">Off: Use the motion's position and direction as-is (same as VMCProtocol receiving)&#xA;On: Align the motion's starting position and direction with the avatar's position and direction at playback start</system:String>
     <system:String x:Key="MotionRecordWindow_Title">Motion Recording</system:String>
     <system:String x:Key="MotionRecordWindow_RecordSetting">Recording Settings</system:String>
     <system:String x:Key="MotionRecordWindow_Fps">Frame rate (fps)</system:String>
