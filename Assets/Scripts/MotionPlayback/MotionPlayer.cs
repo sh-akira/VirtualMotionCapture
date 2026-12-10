@@ -178,6 +178,7 @@ namespace VMC
                 ApplyEye = Settings.Current.MotionPlayback_ApplyEye,
                 ApplyExpression = Settings.Current.MotionPlayback_ApplyExpression,
                 ApplyLookAt = Settings.Current.MotionPlayback_ApplyLookAt,
+                PlayInPlace = Settings.Current.MotionPlayback_PlayInPlace,
                 RecordFps = Settings.Current.MotionRecord_Fps,
                 RecordCountdown = Settings.Current.MotionRecord_CountdownSeconds,
                 RecordMotion = Settings.Current.MotionRecord_SaveMotion,
@@ -208,6 +209,7 @@ namespace VMC
             Settings.Current.MotionPlayback_ApplyEye = setting.ApplyEye;
             Settings.Current.MotionPlayback_ApplyExpression = setting.ApplyExpression;
             Settings.Current.MotionPlayback_ApplyLookAt = setting.ApplyLookAt;
+            Settings.Current.MotionPlayback_PlayInPlace = setting.PlayInPlace;
 
             //一時停止中など毎フレームの適用処理が動いていない場合でも、
             //適用をオフにした時点でモーションが動かした表情・視線を戻す
@@ -239,6 +241,7 @@ namespace VMC
             virtualAvatar.ApplyLeftFinger = Settings.Current.MotionPlayback_ApplyLeftFinger;
             virtualAvatar.ApplyRightFinger = Settings.Current.MotionPlayback_ApplyRightFinger;
             virtualAvatar.ApplyEye = Settings.Current.MotionPlayback_ApplyEye;
+            if (MotionManager.Instance != null) MotionManager.Instance.MotionPlaybackInPlace = Settings.Current.MotionPlayback_PlayInPlace;
         }
 
         private async void ApplySettings(GameObject gameObject)
@@ -430,9 +433,10 @@ namespace VMC
             var fps = entry.Info.FrameRate > 0 ? entry.Info.FrameRate : 30f;
             currentTime = Mathf.Clamp(frame / fps, 0f, entry.Info.Length);
             state = PlayState.PoseHold;
-            virtualAvatar.Enable = true;
             //実体を読み込んでから適用する
+            //(読み込みを待つ間は有効にしない。前回のポーズが残ったクローンが適用されるのを防ぐ)
             await EnsureLoadedAsync(entry);
+            virtualAvatar.Enable = true;
             ApplyCurrentFrame();
             SendStatus();
         }
@@ -501,6 +505,9 @@ namespace VMC
             //遅延読み込み: 実体が未生成なら読み込みを開始し、このフレームはスキップ(読込完了後のフレームから適用)
             if (entry.Loaded == null)
             {
+                //読み込み中は再生を無効にしておく。有効のままだと前回のポーズが残ったクローンがアバターに適用され、
+                //「その場で再生」の基準姿勢もその古いポーズで決まってしまう(初回再生時だけ位置がずれる)
+                virtualAvatar.Enable = false;
                 _ = EnsureLoadedAsync(entry);
                 return;
             }
@@ -513,6 +520,7 @@ namespace VMC
             {
                 motion.GetHumanPose(ref humanPose);
                 cloneHandler.SetHumanPose(ref humanPose);
+                virtualAvatar.Enable = true; //クローンにこのモーションのポーズが入ってから有効にする
             }
 
             //表情(VRMAのみ)
@@ -606,6 +614,21 @@ namespace VMC
         }
 
         #region 自動テスト用フック
+
+        /// <summary>テスト用: 現在の再生設定(コントロールパネルへ送るのと同じ内容)</summary>
+        internal PipeCommands.Motion_SetSetting Test_CreateSettingCommand() => CreateSettingCommand();
+
+        /// <summary>テスト用: コントロールパネルから設定を受け取ったときと同じ経路で再生設定を適用する</summary>
+        internal void Test_ApplySetting(PipeCommands.Motion_SetSetting setting) => SetSetting(setting);
+
+        /// <summary>テスト用: コントロールパネルからファイルを追加したときと同じく、一覧に登録だけする(実体は初回再生時に読み込む)</summary>
+        internal async Task Test_AddMotionAsync(string path) => await LoadMotionAsync(path);
+
+        /// <summary>テスト用: 実体が読み込み済みか</summary>
+        internal bool Test_IsLoaded(string path) => entries.FirstOrDefault(m => m.FilePath == path)?.Loaded != null;
+
+        /// <summary>テスト用: 再生中か</summary>
+        internal bool Test_IsPlaying => state == PlayState.Playing;
 
         /// <summary>登録済みモーションのフレーム数</summary>
         internal int Test_GetFrameCount(string path)

@@ -171,6 +171,7 @@ namespace VirtualMotionCaptureControlPanel
             EyeCheckBox.IsChecked = setting.ApplyEye;
             ExpressionCheckBox.IsChecked = setting.ApplyExpression;
             LookAtCheckBox.IsChecked = setting.ApplyLookAt;
+            PlayInPlaceCheckBox.IsChecked = setting.PlayInPlace;
             IsSetting = false;
         }
 
@@ -198,6 +199,7 @@ namespace VirtualMotionCaptureControlPanel
             CurrentSetting.ApplyEye = EyeCheckBox.IsChecked == true;
             CurrentSetting.ApplyExpression = ExpressionCheckBox.IsChecked == true;
             CurrentSetting.ApplyLookAt = LookAtCheckBox.IsChecked == true;
+            CurrentSetting.PlayInPlace = PlayInPlaceCheckBox.IsChecked == true;
 
             await Globals.Client.SendCommandAsync(CurrentSetting);
         }
