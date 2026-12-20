@@ -61,9 +61,12 @@ namespace VMC.Tests
         private const float StillToleranceDegrees = 2f;
         //連続再生で比べるフレーム数(移動しながら記録したモーションの途中まで)
         private const int ContinuousFrames = 120;
-        //初回再生の開始位置の許容誤差(重ねた後に数フレーム分モーションが進むので少し緩める)
-        private const float FirstFrameToleranceMeters = 0.08f;
-        private const float FirstFrameToleranceDegrees = 8f;
+        //初回再生の開始位置の許容誤差(重ねた後に2フレーム分だけモーションが進む分を見込む)
+        private const float FirstFrameToleranceMeters = 0.04f;
+        private const float FirstFrameToleranceDegrees = 4f;
+        //読み込み完了直後の再生位置の上限(秒)。読み込み中は時間を止めるので先頭から数フレーム以内のはず。
+        //時間が進んでしまうと読み込み待ちの分(VRMAで約12フレーム=0.2秒)先から始まる
+        private const float FirstFrameMaxTime = 3f / 60f;
 
         private ExternalReceiverForVMC receiver;
         private Vector3 pivot;
@@ -205,15 +208,18 @@ namespace VMC.Tests
                     yield return HoldBody(context, 1);
                     waitFrames++;
                 }
+                var timeAtLoaded = player.Test_CurrentTime;
                 yield return HoldBody(context, 2);
                 var firstShown = new VMCTestBodyPose(hips);
-                Debug.Log($"[VMCTest] {label} 初回のその場で再生: 再生前 {beforePlay} / 読み込み後 {firstShown} (読み込み待ち {waitFrames}フレーム)");
+                Debug.Log($"[VMCTest] {label} 初回のその場で再生: 再生前 {beforePlay} / 読み込み後 {firstShown} (読み込み待ち {waitFrames}フレーム / 読み込み完了時の再生位置 {timeAtLoaded:F3}秒)");
 
                 result.CheckThat($"{label} 初回再生: 一覧に登録しただけで未読み込みか(前提)", loadedBeforePlay == false,
                     "再生前に読み込み済みになっていて、初回再生の確認になっていません");
                 result.CheckThat($"{label} 初回再生: 読み込まれて再生されたか",
                     player.Test_IsLoaded(path) && player.Test_IsPlaying,
                     $"読み込み・再生されていません(loaded={player.Test_IsLoaded(path)} playing={player.Test_IsPlaying})");
+                result.CheckThat($"{label} 初回再生: 読み込み中は再生時間が進まず先頭から始まるか", timeAtLoaded <= FirstFrameMaxTime,
+                    $"読み込みが終わった時点で再生位置が{timeAtLoaded:F3}秒まで進んでいます(読み込み待ち {waitFrames}フレーム / 上限 {FirstFrameMaxTime:F3}秒)");
                 //読み込み完了後の最初のフレームでその時点のアバターに重なり、その後2フレーム分だけモーションが進んでいる
                 CheckPlaced(result, $"{label} 初回のその場で再生: 再生開始時の場所から始まるか", beforePlay, firstShown, "再生前",
                     FirstFrameToleranceMeters, FirstFrameToleranceDegrees);
@@ -330,6 +336,53 @@ namespace VMC.Tests
             RecordedMotion farVrma, VMCTestBodyPose trackingHips)
         {
             ApplyPlaybackSetting(player, applyRoot: true, playInPlace: false);
+
+            //一覧に未登録のファイルのポーズを呼び、ファイル情報の読み取り中(実体の読み込み前)に停止したら、
+            //読み取りが終わった後にポーズが適用されないこと
+            context.Log("10. ファイル情報の読み取り中のポーズを停止する");
+            var infoStopPath = CopyMotion(context, farVrma.Path, "infostop");
+            var infoTask = player.ApplyPoseByPathAsync(infoStopPath, 0);
+            var readingInfoWhenStopped = player.Test_IsPoseHold == false && infoTask.IsCompleted == false;
+            player.Stop();
+            for (int i = 0; i < 600 && infoTask.IsCompleted == false; i++)
+            {
+                yield return HoldBody(context, 1);
+            }
+            yield return HoldBody(context, 5);
+            var afterInfoStop = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] ファイル情報の読み取り中に停止: トラッキング {trackingHips} / 読み取り後 {afterInfoStop} (stopped={player.Test_IsStopped})");
+            result.CheckThat("ファイル情報の読み取り中のポーズを停止: 停止時にまだ読み取り中だったか(前提)", readingInfoWhenStopped,
+                "停止した時点でファイル情報の読み取りが終わっていて、読み取り中の停止の確認になっていません");
+            result.CheckThat("ファイル情報の読み取り中のポーズを停止: 停止したままか", player.Test_IsStopped && infoTask.IsCompleted,
+                $"停止状態になっていません(stopped={player.Test_IsStopped} poseHold={player.Test_IsPoseHold} completed={infoTask.IsCompleted})");
+            CheckPlaced(result, "ファイル情報の読み取り中のポーズを停止: 読み取り後もポーズが適用されずトラッカーの場所にいるか", trackingHips, afterInfoStop, "トラッキング");
+
+            //再生して数フレーム読み込みを待ってから一時停止したとき、読み込み完了時の適用とコントロールパネルへの送信が
+            //1回で済むこと(待ちがフレームごとに増えると、完了時に何度も適用・送信され、コントロールパネルが詰まる)
+            context.Log("10. 再生中の読み込みを数フレーム待ってから一時停止する");
+            var coalescePath = CopyMotion(context, farVrma.Path, "loadcoalesce");
+            yield return context.Await(player.Test_AddMotionAsync(coalescePath));
+            player.PlayByPath(coalescePath);
+            yield return HoldBody(context, 4);
+            var loadingWhenPaused = player.Test_IsLoaded(coalescePath) == false;
+            var sendsBeforePause = player.Test_StatusSendCount;
+            player.Pause();
+            for (int i = 0; i < 600 && player.Test_IsLoaded(coalescePath) == false; i++)
+            {
+                yield return HoldBody(context, 1);
+            }
+            yield return HoldBody(context, 5);
+            var sendsAfterPause = player.Test_StatusSendCount - sendsBeforePause;
+            var afterCoalesce = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] 読み込みを待ってから一時停止: 一時停止〜読み込み完了後の送信 {sendsAfterPause}回 / 記録時 {farVrma.RecordedHips} / 読み込み後 {afterCoalesce}");
+            result.CheckThat("読み込みを待ってから一時停止: 一時停止時にまだ読み込み中だったか(前提)", loadingWhenPaused,
+                "一時停止した時点で読み込みが終わっていて、読み込み中の確認になっていません");
+            //一時停止の通知1回 + 読み込み完了後にフレームを表示した通知1回
+            result.CheckThat("読み込みを待ってから一時停止: コントロールパネルへの送信が増えないか", sendsAfterPause <= 2,
+                $"一時停止から読み込み完了までにコントロールパネルへ{sendsAfterPause}回送信しています(上限 2回)");
+            CheckPlaced(result, "読み込みを待ってから一時停止: 読み込み後にそのフレームが表示されるか", farVrma.RecordedHips, afterCoalesce, "記録時");
+            player.Stop();
+            yield return HoldBody(context, 2);
 
             //読み込み中に停止したら、読み込み後にポーズが適用されないこと
             context.Log("10. 読み込み中のポーズを停止する");

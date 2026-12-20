@@ -54,6 +54,7 @@ namespace VMC
         private readonly HashSet<MotionEntry> pendingApplyEntries = new HashSet<MotionEntry>();
         //再生中に実体の読み込みを待っていたか。読み込み直後のフレームは時間を進めずに要求したフレームを表示する
         private bool waitingForLoad;
+        private int statusSendCount; //テスト用: コントロールパネルへ状態を送った回数
 
         private HumanPose humanPose = new HumanPose();
         private HumanPoseHandler cloneHandler;
@@ -698,6 +699,7 @@ namespace VMC
         private async void SendStatus()
         {
             lastStatusSendTime = Time.realtimeSinceStartup;
+            statusSendCount++;
             var length = (currentIndex >= 0 && currentIndex < entries.Count) ? entries[currentIndex].Info.Length : 0f;
             await controlWPFWindow.server.SendCommandAsync(new PipeCommands.Motion_PlaybackStatus
             {
@@ -733,6 +735,12 @@ namespace VMC
 
         /// <summary>テスト用: 停止中か</summary>
         internal bool Test_IsStopped => state == PlayState.Stopped;
+
+        /// <summary>テスト用: 現在の再生位置(秒)</summary>
+        internal float Test_CurrentTime => currentTime;
+
+        /// <summary>テスト用: コントロールパネルへ再生状態を送った回数</summary>
+        internal int Test_StatusSendCount => statusSendCount;
 
         /// <summary>登録済みモーションのフレーム数</summary>
         internal int Test_GetFrameCount(string path)
