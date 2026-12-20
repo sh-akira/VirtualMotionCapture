@@ -799,6 +799,9 @@ namespace VMC
         public bool MotionPlayback_ApplyExpression;
         [OptionalField]
         public bool MotionPlayback_ApplyLookAt;
+        //その場で再生(オフ: モーションの座標を絶対座標として使う / オン: 再生開始時の位置・向きを基準に再生する)
+        [OptionalField]
+        public bool MotionPlayback_PlayInPlace;
 
         //モーション記録
         [OptionalField]
@@ -1044,6 +1047,7 @@ namespace VMC
             MotionPlayback_ApplyEye = true;
             MotionPlayback_ApplyExpression = true;
             MotionPlayback_ApplyLookAt = true;
+            MotionPlayback_PlayInPlace = false;
 
             MotionRecord_Fps = 60;
             MotionRecord_CountdownSeconds = 3;

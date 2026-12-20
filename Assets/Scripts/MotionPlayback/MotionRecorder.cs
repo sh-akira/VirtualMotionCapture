@@ -691,6 +691,10 @@ namespace VMC
         internal void Test_SaveRecording(string path, int format, int startFrame, int endFrame)
             => SaveRecording(path, format, startFrame, endFrame);
 
+        /// <summary>記録したHumanPoseのbodyPosition/bodyRotation(モデルのルート基準・bodyPositionはhumanScaleで正規化された値)</summary>
+        internal (Vector3 bodyPosition, Quaternion bodyRotation) Test_GetRecordedBodyPose(int frame)
+            => (recordedBodyPositions[frame], recordedBodyRotations[frame]);
+
         #endregion
     }
 }

@@ -33,6 +33,8 @@ namespace UnityMemoryMappedFile
             //VRMAに含まれる表情・視線を再生時に適用するか
             public bool ApplyExpression { get; set; }
             public bool ApplyLookAt { get; set; }
+            //その場で再生(オフ: モーションの座標を絶対座標として使う / オン: 再生開始時の位置・向きを基準に再生する)
+            public bool PlayInPlace { get; set; }
 
             // 記録設定
             public int RecordFps { get; set; }
