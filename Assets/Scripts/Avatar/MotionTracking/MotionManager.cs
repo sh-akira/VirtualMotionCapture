@@ -489,6 +489,10 @@ namespace VMC
             return Mathf.Atan2(direction.x, direction.z) * Mathf.Rad2Deg;
         }
 
+        /// <summary>テスト用: 「その場で再生」の基準姿勢の計算(CalculateInPlaceReference)をそのまま呼ぶ</summary>
+        internal static Pose Test_CalculateInPlaceReference(Transform cloneRoot, Transform cloneHips, Transform modelRoot, Transform modelHips, Vector3 hipsForwardAxis)
+            => CalculateInPlaceReference(cloneRoot, cloneHips, modelRoot, modelHips, hipsForwardAxis);
+
         private bool IsDefaultPose(VirtualAvatar virtualAvatar, HumanBodyBones bone, Transform cloneBone)
         {
             if (cloneBone == null) return true;

@@ -28,6 +28,12 @@ namespace VMC.Tests
     ///   → 一覧に登録しただけの未読み込みのファイルでも、その場で再生が再生開始時の場所から始まるか
     ///   → 連続再生中に腰トラッカーを動かしても、動かさなかったときと同じ姿勢になるか(絶対座標/その場で再生)
     /// を確認する。
+    ///
+    /// 最後に、
+    ///   → 停止せずに別のモーション・ポーズへ切り替えても、その場で再生が今の場所から始まるか
+    ///   → 読み込み中に停止・一時停止・同じファイルのポーズ呼び出しをしたときに正しく扱われるか
+    ///   → 開始時の腰が傾いていても、その場で再生の向きが合うか(基準姿勢の計算)
+    /// を確認する。
     /// </summary>
     public sealed class Scenario_MotionPlaybackRoot : VMCTestScenario
     {
@@ -251,8 +257,201 @@ namespace VMC.Tests
                 }
             }
 
+            var originVrma = motions.FirstOrDefault(d => d.PlaceLabel == "原点" && d.Path.EndsWith(".vrma"));
+            var farVrma = motions.FirstOrDefault(d => d.PlaceLabel == "離れた場所" && d.Path.EndsWith(".vrma"));
+            var movingVrma = movingMotions.FirstOrDefault(d => d.Path.EndsWith(".vrma"));
+            result.CheckThat("切り替え・読み込み中の確認に使うVRMAがそろっているか(前提)",
+                originVrma != null && farVrma != null && movingVrma != null, "VRMAの記録・書き出しに失敗しています");
+            if (originVrma != null && farVrma != null && movingVrma != null)
+            {
+                yield return CheckSwitching(context, result, player, hips, originVrma, farVrma, movingVrma);
+                yield return CheckLoadingOperations(context, result, player, hips, farVrma, movedHips);
+            }
+
+            //--- 11. 腰が傾いた開始姿勢での向き合わせ(基準姿勢の計算そのものを確認する) ---
+            CheckTiltedHeading(context, result);
+
             //後続のシナリオに影響しないよう既定に戻す
             ApplyPlaybackSetting(player, applyRoot: true, playInPlace: false);
+        }
+
+        /// <summary>
+        /// 9. 停止せずに別のモーション・ポーズへ切り替えても、その場で再生が今の場所から始まるか。
+        /// 再生が無効にならないまま新しい再生が始まるので、基準を明示的に取り直さないと前のモーションの基準のまま置かれる
+        /// (原点で記録したモーションの基準のまま、離れた場所で記録したモーションを置くと大きくずれる)
+        /// </summary>
+        private IEnumerator CheckSwitching(VMCTestContext context, VMCTestResult result, MotionPlayer player, Transform hips,
+            RecordedMotion originVrma, RecordedMotion farVrma, RecordedMotion movingVrma)
+        {
+            ApplyPlaybackSetting(player, applyRoot: true, playInPlace: true);
+
+            context.Log("9. その場で再生: ポーズを続けて呼ぶ(原点→離れた場所)");
+            var before = new VMCTestBodyPose(hips);
+            yield return ApplyPose(context, player, originVrma.Path);
+            yield return ApplyPose(context, player, farVrma.Path);
+            var poseToPose = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] ポーズの切り替え: 再生前 {before} / 2つ目のポーズ {poseToPose}");
+            CheckPlaced(result, "その場で再生: ポーズを続けて呼んでも今の場所に置かれるか", before, poseToPose, "再生前");
+            player.Stop();
+            yield return HoldBody(context, 2);
+
+            //移動中のモーションは離れた場所から始まるので、切り替え先は開始位置の違う原点のモーションにする
+            //(同じ開始位置だと、前の基準のままでも同じ場所に置かれて差が出ない)
+            context.Log("9. その場で再生: 再生中に別のファイルを再生する(移動中→原点)");
+            player.PlayByPath(movingVrma.Path);
+            yield return HoldBody(context, 30);
+            player.PlayByPath(originVrma.Path);
+            yield return HoldBody(context, 3);
+            var playToPlay = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] 再生中の切り替え: 再生前 {before} / 切り替え後 {playToPlay}");
+            CheckPlaced(result, "その場で再生: 再生中に別のファイルへ切り替えても今の場所から始まるか", before, playToPlay, "再生前");
+            player.Stop();
+            yield return HoldBody(context, 2);
+
+            context.Log("9. その場で再生: 停止して同じフレームで別のファイルを再生する(移動中→原点)");
+            player.PlayByPath(movingVrma.Path);
+            yield return HoldBody(context, 30);
+            player.Stop();
+            player.PlayByPath(originVrma.Path);
+            yield return HoldBody(context, 3);
+            var stopAndPlay = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] 停止直後の再生: 再生前 {before} / 再生後 {stopAndPlay}");
+            CheckPlaced(result, "その場で再生: 停止した同じフレームで再生しても今の場所から始まるか", before, stopAndPlay, "再生前");
+            player.Stop();
+            yield return HoldBody(context, 2);
+        }
+
+        /// <summary>
+        /// 10. 読み込み中の操作。未読み込みのファイルが必要なので、離れた場所のVRMAを別名でコピーして使う
+        /// (BVHは読み込みがすぐ終わり「読み込み中」を作れないのでVRMAだけで確認する)。
+        /// 絶対座標で再生するので、モーションが適用されていれば記録した離れた場所に、されていなければトラッカーの場所にいる
+        /// </summary>
+        private IEnumerator CheckLoadingOperations(VMCTestContext context, VMCTestResult result, MotionPlayer player, Transform hips,
+            RecordedMotion farVrma, VMCTestBodyPose trackingHips)
+        {
+            ApplyPlaybackSetting(player, applyRoot: true, playInPlace: false);
+
+            //読み込み中に停止したら、読み込み後にポーズが適用されないこと
+            context.Log("10. 読み込み中のポーズを停止する");
+            var stopPath = CopyMotion(context, farVrma.Path, "loadstop");
+            var poseTask = player.ApplyPoseByPathAsync(stopPath, 0);
+            for (int i = 0; i < 60 && player.Test_IsPoseHold == false && poseTask.IsCompleted == false; i++)
+            {
+                yield return HoldBody(context, 1);
+            }
+            var loadingWhenStopped = player.Test_IsPoseHold && player.Test_IsLoaded(stopPath) == false;
+            player.Stop();
+            for (int i = 0; i < 600 && poseTask.IsCompleted == false; i++)
+            {
+                yield return HoldBody(context, 1);
+            }
+            yield return HoldBody(context, 5);
+            var afterStop = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] 読み込み中に停止: トラッキング {trackingHips} / 読み込み後 {afterStop} (loaded={player.Test_IsLoaded(stopPath)} stopped={player.Test_IsStopped})");
+            result.CheckThat("読み込み中のポーズを停止: 停止時にまだ読み込み中だったか(前提)", loadingWhenStopped,
+                "停止した時点で読み込みが終わっていて、読み込み中の停止の確認になっていません");
+            result.CheckThat("読み込み中のポーズを停止: 停止したままか", player.Test_IsStopped && poseTask.IsCompleted,
+                $"停止状態になっていません(stopped={player.Test_IsStopped} completed={poseTask.IsCompleted})");
+            CheckPlaced(result, "読み込み中のポーズを停止: 読み込み後もポーズが適用されずトラッカーの場所にいるか", trackingHips, afterStop, "トラッキング");
+
+            //読み込み中に一時停止したら、読み込み後にそのフレームが表示されること
+            context.Log("10. 初回の読み込み中に一時停止する");
+            var pausePath = CopyMotion(context, farVrma.Path, "loadpause");
+            yield return context.Await(player.Test_AddMotionAsync(pausePath));
+            player.PlayByPath(pausePath);
+            var loadedBeforePause = player.Test_IsLoaded(pausePath);
+            player.Pause();
+            for (int i = 0; i < 600 && player.Test_IsLoaded(pausePath) == false; i++)
+            {
+                yield return HoldBody(context, 1);
+            }
+            yield return HoldBody(context, 5);
+            var afterPause = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] 読み込み中に一時停止: 記録時 {farVrma.RecordedHips} / 読み込み後 {afterPause} (paused={player.Test_IsPaused})");
+            result.CheckThat("読み込み中に一時停止: 一時停止時にまだ読み込み中だったか(前提)", loadedBeforePause == false,
+                "一時停止した時点で読み込みが終わっていて、読み込み中の一時停止の確認になっていません");
+            result.CheckThat("読み込み中に一時停止: 一時停止のままか", player.Test_IsPaused, "一時停止状態になっていません");
+            CheckPlaced(result, "読み込み中に一時停止: 読み込み後にそのフレームが表示されるか", farVrma.RecordedHips, afterPause, "記録時");
+            player.Stop();
+            yield return HoldBody(context, 2);
+
+            //再生で読み込みが始まった直後に同じファイルのポーズを呼んでも、読み込み完了を待って適用されること
+            context.Log("10. 読み込み中のファイルのポーズを呼ぶ");
+            var samePath = CopyMotion(context, farVrma.Path, "loadsame");
+            yield return context.Await(player.Test_AddMotionAsync(samePath));
+            player.PlayByPath(samePath);
+            var loadedBeforePose = player.Test_IsLoaded(samePath);
+            yield return context.Await(player.ApplyPoseByPathAsync(samePath, 0));
+            yield return HoldBody(context, 5);
+            var afterSamePose = new VMCTestBodyPose(hips);
+            Debug.Log($"[VMCTest] 読み込み中のファイルのポーズ: 記録時 {farVrma.RecordedHips} / ポーズ後 {afterSamePose} (poseHold={player.Test_IsPoseHold})");
+            result.CheckThat("読み込み中のファイルのポーズ: ポーズを呼んだ時点でまだ読み込み中だったか(前提)", loadedBeforePose == false,
+                "ポーズを呼んだ時点で読み込みが終わっていて、読み込み中の確認になっていません");
+            CheckPlaced(result, "読み込み中のファイルのポーズ: 読み込みを待ってポーズが適用されるか", farVrma.RecordedHips, afterSamePose, "記録時");
+            player.Stop();
+            yield return HoldBody(context, 2);
+        }
+
+        /// <summary>
+        /// 11. 開始時の腰に前傾がある場合の向き合わせ。VRIKで任意の前傾を作るのは難しいので、
+        /// 基準姿勢の計算(MotionManager.CalculateInPlaceReference)に作った姿勢を渡して、
+        /// 再生開始時のモーションの腰が、アバターの腰と同じ水平位置・同じ向きに重なるかを確認する。
+        /// 腰ボーンのローカル+Zが体の正面を向くモデル(正規化済み)と、向かないモデル(VRM1.0など)の両方を見る
+        /// </summary>
+        private static void CheckTiltedHeading(VMCTestContext context, VMCTestResult result)
+        {
+            context.Log("11. 腰が傾いた開始姿勢での向き合わせ(計算)");
+            //腰ボーンのレスト姿勢での回転(ルート基準)。正規化済みは無回転、正規化されていない例はローカル+Zが上を向く
+            foreach (var (restHips, restLabel) in new[] { (Quaternion.identity, "正規化済みの腰"), (Quaternion.Euler(-90f, 0f, 0f), "正規化されていない腰") })
+            {
+                var cloneRoot = new GameObject("TiltTest_CloneRoot").transform;
+                var modelRoot = new GameObject("TiltTest_ModelRoot").transform;
+                try
+                {
+                    var cloneHips = new GameObject("Hips").transform;
+                    cloneHips.SetParent(cloneRoot, false);
+                    var modelHips = new GameObject("Hips").transform;
+                    modelHips.SetParent(modelRoot, false);
+
+                    //モーション: 原点から離れた場所で45度を向き、腰が60度前傾
+                    cloneHips.localPosition = new Vector3(0.3f, 0.9f, -0.2f);
+                    cloneHips.localRotation = Quaternion.Euler(0f, 45f, 0f) * Quaternion.Euler(60f, 0f, 0f) * restHips;
+                    //アバター: ルートは別の場所で30度を向き、腰はまっすぐ立っている
+                    modelRoot.SetPositionAndRotation(new Vector3(2f, 0f, 1f), Quaternion.Euler(0f, 30f, 0f));
+                    modelHips.localPosition = new Vector3(0.1f, 1.0f, 0.4f);
+                    modelHips.localRotation = restHips;
+
+                    var hipsForwardAxis = Quaternion.Inverse(restHips) * Vector3.forward;
+                    var avatarHips = new VMCTestBodyPose(modelHips.position, modelHips.rotation * Quaternion.Inverse(restHips));
+
+                    //基準姿勢をルートに入れ、モーションの腰をそのまま置く(ApplyMotionPlaybackRootと同じ)
+                    var reference = MotionManager.Test_CalculateInPlaceReference(cloneRoot, cloneHips, modelRoot, modelHips, hipsForwardAxis);
+                    modelRoot.SetPositionAndRotation(reference.position, reference.rotation);
+                    modelHips.localPosition = cloneHips.localPosition;
+                    modelHips.localRotation = cloneHips.localRotation;
+                    var placedHips = new VMCTestBodyPose(modelHips.position, modelHips.rotation * Quaternion.Inverse(restHips));
+
+                    var distance = avatarHips.HorizontalDistanceTo(placedHips);
+                    var turn = avatarHips.YawDeltaTo(placedHips);
+                    Debug.Log($"[VMCTest] 傾いた開始姿勢({restLabel}): アバター {avatarHips} / 重ねた後 {placedHips} ({distance:F4}m / {turn:F2}度)");
+                    result.CheckThat($"腰が前傾した開始姿勢({restLabel}): アバターの腰と同じ位置・向きに重なるか",
+                        distance < 0.001f && Mathf.Abs(turn) < 0.5f,
+                        $"アバターの腰から{distance:F4}m / {turn:F2}度ずれています(アバター {avatarHips} / 重ねた後 {placedHips})");
+                }
+                finally
+                {
+                    Object.Destroy(cloneRoot.gameObject);
+                    Object.Destroy(modelRoot.gameObject);
+                }
+            }
+        }
+
+        /// <summary>未読み込みの状態で使うために、モーションファイルを別名でコピーする</summary>
+        private string CopyMotion(VMCTestContext context, string sourcePath, string key)
+        {
+            var path = context.OutputPath($"{Name}.{context.ModelKey}.{key}{Path.GetExtension(sourcePath)}");
+            File.Copy(sourcePath, path, true);
+            return path;
         }
 
         private sealed class RecordedMotion

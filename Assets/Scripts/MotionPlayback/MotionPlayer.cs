@@ -682,6 +682,15 @@ namespace VMC
         /// <summary>テスト用: 再生中か</summary>
         internal bool Test_IsPlaying => state == PlayState.Playing;
 
+        /// <summary>テスト用: 一時停止中か</summary>
+        internal bool Test_IsPaused => state == PlayState.Paused;
+
+        /// <summary>テスト用: ポーズ表示中か(ポーズの読み込み待ちを含む)</summary>
+        internal bool Test_IsPoseHold => state == PlayState.PoseHold;
+
+        /// <summary>テスト用: 停止中か</summary>
+        internal bool Test_IsStopped => state == PlayState.Stopped;
+
         /// <summary>登録済みモーションのフレーム数</summary>
         internal int Test_GetFrameCount(string path)
         {
