@@ -47,6 +47,13 @@ namespace VMC
         //新しい再生(別のファイル・停止からの再生・ポーズの呼び出しなど)が始まったか。
         //次にクローンへポーズを入れたフレームで「その場で再生」の基準を取り直させる
         private bool resetReferenceOnNextFrame;
+        //再生・停止・ポーズなどの操作ごとに進める番号。非同期の読み込みを待つ間に新しい操作があったかの判定に使う
+        private int requestGeneration;
+        //読み込み完了後に現在のフレームを適用する待ちがあるファイル。待ちはファイルごとに1つにまとめる
+        //(毎フレーム待ちを増やすと、完了時に同じフレームの適用とコントロールパネルへの送信が何度も走る)
+        private readonly HashSet<MotionEntry> pendingApplyEntries = new HashSet<MotionEntry>();
+        //再生中に実体の読み込みを待っていたか。読み込み直後のフレームは時間を進めずに要求したフレームを表示する
+        private bool waitingForLoad;
 
         private HumanPose humanPose = new HumanPose();
         private HumanPoseHandler cloneHandler;
@@ -339,6 +346,8 @@ namespace VMC
         public void Play(int index)
         {
             if (index < 0 || index >= entries.Count) return;
+            requestGeneration++;
+            waitingForLoad = false;
             if (state == PlayState.Paused && index == currentIndex)
             {
                 //一時停止からの再開
@@ -372,6 +381,9 @@ namespace VMC
 
         public void Stop()
         {
+            //停止中でも番号は進める(読み込み待ちのポーズの依頼を取り消すため)
+            requestGeneration++;
+            waitingForLoad = false;
             if (state == PlayState.Stopped) return;
             state = PlayState.Stopped;
             currentTime = 0f;
@@ -384,6 +396,7 @@ namespace VMC
         public void Seek(float seconds)
         {
             if (currentIndex < 0 || currentIndex >= entries.Count) return;
+            requestGeneration++;
             currentTime = Mathf.Clamp(seconds, 0f, entries[currentIndex].Info.Length);
             if (state == PlayState.Stopped)
             {
@@ -405,6 +418,7 @@ namespace VMC
                 if (entries.Count == 0) return;
                 currentIndex = 0;
             }
+            requestGeneration++;
             var info = entries[currentIndex].Info;
             if (state == PlayState.Playing)
             {
@@ -442,7 +456,11 @@ namespace VMC
         /// </summary>
         public async Task ApplyPoseByPathAsync(string path, int frame)
         {
+            //この依頼の番号。ファイル情報の読み取り・実体の読み込みを待つ間に停止・別の再生やポーズ・
+            //モデルの破棄などの操作があれば番号が進むので、待った後に古い依頼として捨てる
+            var generation = ++requestGeneration;
             var entry = await LoadMotionAsync(path);
+            if (generation != requestGeneration) return;
             currentIndex = entries.IndexOf(entry);
             var fps = entry.Info.FrameRate > 0 ? entry.Info.FrameRate : 30f;
             currentTime = Mathf.Clamp(frame / fps, 0f, entry.Info.Length);
@@ -453,7 +471,7 @@ namespace VMC
             //停止中なら無効のまま待つ)。基準は新しいポーズをクローンに入れたフレームで取り直す
             await EnsureLoadedAsync(entry);
             //読み込み中に停止・モデルの破棄・別のファイルの再生やポーズ・ファイルの削除があった場合は、この依頼は古いので何もしない
-            if (state != PlayState.PoseHold || IsCurrentEntry(entry) == false) return;
+            if (generation != requestGeneration || state != PlayState.PoseHold || IsCurrentEntry(entry) == false) return;
             virtualAvatar.Enable = true;
             ApplyCurrentFrame();
             SendStatus();
@@ -471,6 +489,8 @@ namespace VMC
             cloneHandler?.Dispose();
             cloneHandler = null;
             cloneHandlerAnimator = null;
+            requestGeneration++; //読み込み待ちのポーズの依頼を取り消す
+            waitingForLoad = false;
             if (state != PlayState.Stopped)
             {
                 state = PlayState.Stopped;
@@ -488,8 +508,25 @@ namespace VMC
                     Stop();
                     return;
                 }
-                var length = entries[currentIndex].Info.Length;
-                currentTime += Time.deltaTime;
+                var entry = entries[currentIndex];
+                if (entry.Loaded == null)
+                {
+                    //実体の読み込み中は時間を進めない。進めると読み込み完了時に先頭の動きが飛ばされ、
+                    //「その場で再生」の基準も途中のフレームで決まってしまう(読み込み時間によって位置が変わる)
+                    waitingForLoad = true;
+                    ApplyCurrentFrame(); //読み込みを始める(待ちはファイルごとに1つ)
+                    return;
+                }
+                if (waitingForLoad)
+                {
+                    //読み込み直後のフレームは時間を進めずに、要求したフレーム(通常は先頭)を表示する
+                    waitingForLoad = false;
+                }
+                else
+                {
+                    currentTime += Time.deltaTime;
+                }
+                var length = entry.Info.Length;
                 if (currentTime >= length)
                 {
                     switch (Settings.Current.MotionPlayback_RepeatMode)
@@ -533,7 +570,13 @@ namespace VMC
             catch (Exception ex)
             {
                 Debug.LogError($"Failed to load motion: {entry.FilePath}\n{ex}");
+                //読み込めないファイルを表示し続けようとすると毎フレーム読み込みをやり直すので停止する
+                if (IsCurrentEntry(entry)) Stop();
                 return;
+            }
+            finally
+            {
+                pendingApplyEntries.Remove(entry);
             }
             if (entry.Loaded == null || IsCurrentEntry(entry) == false) return;
             if (state != PlayState.Paused && state != PlayState.PoseHold) return;
@@ -553,7 +596,7 @@ namespace VMC
                 //読み込み中は再生を無効にしておく。有効のままだと前回のポーズが残ったクローンがアバターに適用され、
                 //「その場で再生」の基準姿勢もその古いポーズで決まってしまう(初回再生時だけ位置がずれる)
                 virtualAvatar.Enable = false;
-                _ = ApplyFrameWhenLoadedAsync(entry);
+                if (pendingApplyEntries.Add(entry)) _ = ApplyFrameWhenLoadedAsync(entry);
                 return;
             }
             var motion = entry.Loaded;
