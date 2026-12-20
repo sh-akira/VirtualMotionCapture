@@ -37,13 +37,16 @@ namespace VMC
             public string FilePath;
             public UnityMemoryMappedFile.MotionFileInfo Info; //軽量メタ(名前/長さ/FPS/フレーム数)
             public LoadedMotion Loaded;                       //本読み込み後の実体(未読込はnull)
-            public bool IsLoading;
+            public Task<LoadedMotion> LoadingTask;            //読み込み中のタスク(読み込み中でなければnull)
         }
         private readonly List<MotionEntry> entries = new List<MotionEntry>();
 
         private PlayState state = PlayState.Stopped;
         private int currentIndex = -1;
         private float currentTime = 0f;
+        //新しい再生(別のファイル・停止からの再生・ポーズの呼び出しなど)が始まったか。
+        //次にクローンへポーズを入れたフレームで「その場で再生」の基準を取り直させる
+        private bool resetReferenceOnNextFrame;
 
         private HumanPose humanPose = new HumanPose();
         private HumanPoseHandler cloneHandler;
@@ -294,8 +297,16 @@ namespace VMC
         private async Task<LoadedMotion> EnsureLoadedAsync(MotionEntry entry)
         {
             if (entry.Loaded != null) return entry.Loaded;
-            if (entry.IsLoading) return null;
-            entry.IsLoading = true;
+            //読み込み中なら同じ読み込みの完了を待つ(途中で呼んでも読み込み完了前に戻らないようにする)
+            if (entry.LoadingTask != null) return await entry.LoadingTask;
+            var task = LoadEntryAsync(entry);
+            //同期的に終わった場合(LoadEntryAsyncのfinallyが既に走った)は保持しない。失敗時に次回また読み込めるようにする
+            if (task.IsCompleted == false) entry.LoadingTask = task;
+            return await task;
+        }
+
+        private async Task<LoadedMotion> LoadEntryAsync(MotionEntry entry)
+        {
             try
             {
                 var motion = await LoadedMotion.LoadAsync(entry.FilePath);
@@ -306,7 +317,7 @@ namespace VMC
             }
             finally
             {
-                entry.IsLoading = false;
+                entry.LoadingTask = null;
             }
         }
 
@@ -338,6 +349,7 @@ namespace VMC
                 currentIndex = index;
                 currentTime = 0f;
                 state = PlayState.Playing;
+                resetReferenceOnNextFrame = true; //新しい再生なので「その場で再生」の基準を取り直す
             }
             virtualAvatar.Enable = true;
             ApplyCurrentFrame();
@@ -377,6 +389,7 @@ namespace VMC
             {
                 state = PlayState.Paused;
                 virtualAvatar.Enable = true;
+                resetReferenceOnNextFrame = true;
             }
             ApplyCurrentFrame();
             SendStatus();
@@ -401,6 +414,7 @@ namespace VMC
             {
                 state = PlayState.Paused;
                 virtualAvatar.Enable = true;
+                resetReferenceOnNextFrame = true;
             }
             var fps = info.FrameRate > 0 ? info.FrameRate : 30f;
             currentTime = Mathf.Clamp(currentTime + delta / fps, 0f, info.Length);
@@ -433,9 +447,13 @@ namespace VMC
             var fps = entry.Info.FrameRate > 0 ? entry.Info.FrameRate : 30f;
             currentTime = Mathf.Clamp(frame / fps, 0f, entry.Info.Length);
             state = PlayState.PoseHold;
-            //実体を読み込んでから適用する
-            //(読み込みを待つ間は有効にしない。前回のポーズが残ったクローンが適用されるのを防ぐ)
+            resetReferenceOnNextFrame = true; //ポーズごとに「その場で再生」の基準を取り直す
+            //実体を読み込んでから適用する。
+            //読み込みを待つ間は有効/無効を切り替えない(再生中・ポーズ表示中ならその姿勢を出したまま待ち、
+            //停止中なら無効のまま待つ)。基準は新しいポーズをクローンに入れたフレームで取り直す
             await EnsureLoadedAsync(entry);
+            //読み込み中に停止・モデルの破棄・別のファイルの再生やポーズ・ファイルの削除があった場合は、この依頼は古いので何もしない
+            if (state != PlayState.PoseHold || IsCurrentEntry(entry) == false) return;
             virtualAvatar.Enable = true;
             ApplyCurrentFrame();
             SendStatus();
@@ -482,6 +500,7 @@ namespace VMC
                         case 2: //リストのループ再生
                             currentIndex = (currentIndex + 1) % entries.Count;
                             currentTime = 0f;
+                            resetReferenceOnNextFrame = true; //次のファイルは今のアバターの位置・向きから始める
                             break;
                         default: //1ショット
                             Stop();
@@ -497,18 +516,44 @@ namespace VMC
             }
         }
 
+        private bool IsCurrentEntry(MotionEntry entry)
+            => currentIndex >= 0 && currentIndex < entries.Count && entries[currentIndex] == entry;
+
+        /// <summary>
+        /// 実体を読み込み、完了した時点でまだそのファイルを表示する状態なら現在のフレームを適用する。
+        /// 再生中はUpdateが毎フレーム適用するので、ここでは一時停止中(コマ送り・シーク・読み込み中の一時停止)と
+        /// ポーズ表示中だけを扱う。停止や別のファイルへの切り替えがあった場合は何もしない
+        /// </summary>
+        private async Task ApplyFrameWhenLoadedAsync(MotionEntry entry)
+        {
+            try
+            {
+                await EnsureLoadedAsync(entry);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"Failed to load motion: {entry.FilePath}\n{ex}");
+                return;
+            }
+            if (entry.Loaded == null || IsCurrentEntry(entry) == false) return;
+            if (state != PlayState.Paused && state != PlayState.PoseHold) return;
+            ApplyCurrentFrame();
+            SendStatus();
+        }
+
         private void ApplyCurrentFrame()
         {
             if (currentIndex < 0 || currentIndex >= entries.Count) return;
             var entry = entries[currentIndex];
 
-            //遅延読み込み: 実体が未生成なら読み込みを開始し、このフレームはスキップ(読込完了後のフレームから適用)
+            //遅延読み込み: 実体が未生成なら読み込みを開始し、このフレームはスキップ
+            //(再生中はUpdateが、一時停止中・ポーズ表示中はApplyFrameWhenLoadedAsyncが、読み込み完了後に適用する)
             if (entry.Loaded == null)
             {
                 //読み込み中は再生を無効にしておく。有効のままだと前回のポーズが残ったクローンがアバターに適用され、
                 //「その場で再生」の基準姿勢もその古いポーズで決まってしまう(初回再生時だけ位置がずれる)
                 virtualAvatar.Enable = false;
-                _ = EnsureLoadedAsync(entry);
+                _ = ApplyFrameWhenLoadedAsync(entry);
                 return;
             }
             var motion = entry.Loaded;
@@ -521,6 +566,13 @@ namespace VMC
                 motion.GetHumanPose(ref humanPose);
                 cloneHandler.SetHumanPose(ref humanPose);
                 virtualAvatar.Enable = true; //クローンにこのモーションのポーズが入ってから有効にする
+                if (resetReferenceOnNextFrame)
+                {
+                    //新しい再生の最初のポーズが入ったので、このフレームで「その場で再生」の基準を取り直させる
+                    //(読み込み待ちの間に表示していた前の姿勢では基準を決めない)
+                    resetReferenceOnNextFrame = false;
+                    MotionManager.Instance?.ResetMotionPlaybackReference(virtualAvatar);
+                }
             }
 
             //表情(VRMAのみ)

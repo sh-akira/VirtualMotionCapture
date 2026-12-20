@@ -32,6 +32,16 @@ namespace VMC
         //「その場で再生」時の基準姿勢(再生が有効になった最初のフレームのモデルルート姿勢)
         private readonly Dictionary<VirtualAvatar, Pose> inPlaceRootPoses = new Dictionary<VirtualAvatar, Pose>();
 
+        /// <summary>
+        /// 「その場で再生」の基準姿勢を捨て、次に適用するフレームで取り直させる。
+        /// 別のモーションへの切り替えやポーズの呼び出しなど、再生が無効にならないまま新しい再生が始まるときに
+        /// 再生側(MotionPlayer)から呼ぶ。一時停止からの再開やシークでは呼ばない(基準を保つ)。
+        /// </summary>
+        public void ResetMotionPlaybackReference(VirtualAvatar virtualAvatar)
+        {
+            if (virtualAvatar != null) inPlaceRootPoses.Remove(virtualAvatar);
+        }
+
         private Guid eventId;
 
         private void Awake()
@@ -376,10 +386,11 @@ namespace VMC
             Pose reference;
             if (MotionPlaybackInPlace)
             {
-                //再生が有効になった最初のフレーム(このフレームでVRIKが書き込んだ姿勢)で基準を決め、以降は固定する
+                //再生が有効になった最初のフレーム、または新しい再生が始まったフレーム(ResetMotionPlaybackReference)で
+                //基準を決め(このフレームでVRIKが書き込んだ姿勢に重ねる)、以降は固定する
                 if (inPlaceRootPoses.TryGetValue(virtualAvatar, out reference) == false)
                 {
-                    reference = CalculateInPlaceReference(cloneRoot, cloneHips, modelRoot, modelHips);
+                    reference = CalculateInPlaceReference(cloneRoot, cloneHips, modelRoot, modelHips, GetHipsForwardAxis(modelRoot, modelHips));
                     inPlaceRootPoses[virtualAvatar] = reference;
                 }
             }
@@ -425,8 +436,9 @@ namespace VMC
         /// その時点のアバター(VRIK)の腰の水平位置と向きに重ねる。
         /// 高さ(Y)はモーションの値をそのまま使う(しゃがみ・ジャンプを残すため)。
         /// 以降のフレームはこの基準の上で、開始時点からの移動・回転がそのまま再現される。
+        /// hipsForwardAxis は、レスト姿勢で体の正面(ルートの+Z)を向いていた腰ボーンのローカル軸(GetHipsForwardAxis)。
         /// </summary>
-        private static Pose CalculateInPlaceReference(Transform cloneRoot, Transform cloneHips, Transform modelRoot, Transform modelHips)
+        private static Pose CalculateInPlaceReference(Transform cloneRoot, Transform cloneHips, Transform modelRoot, Transform modelHips, Vector3 hipsForwardAxis)
         {
             //それぞれのルートから見た腰の姿勢(クローンはモデルの複製なのでルート〜腰の構成は同じ)
             var cloneRootInverse = Quaternion.Inverse(cloneRoot.rotation);
@@ -437,9 +449,12 @@ namespace VMC
             var avatarHipsPosition = modelRootInverse * (modelHips.position - modelRoot.position);
             var avatarHipsRotation = modelRootInverse * modelHips.rotation;
 
-            //モーションの腰の向きをアバターの腰の向きへ回すヨー回転
-            //(両者のレスト姿勢は同じなので、差分回転から水平成分だけを取り出せばよい)
-            var turn = Quaternion.Euler(0f, GetYaw(avatarHipsRotation * Quaternion.Inverse(motionHipsRotation)), 0f);
+            //モーションの腰の向きをアバターの腰の向きへ回すヨー回転。
+            //それぞれの体の正面を水平面に投影した向きの差を使う
+            //(差分回転からヨーを取り出す方法は、腰に前傾・横傾きがあると向きの差と一致しない)
+            var motionHeading = GetYaw(motionHipsRotation * hipsForwardAxis);
+            var avatarHeading = GetYaw(avatarHipsRotation * hipsForwardAxis);
+            var turn = Quaternion.Euler(0f, Mathf.DeltaAngle(motionHeading, avatarHeading), 0f);
 
             //ルート座標系で、モーションの腰(水平成分)をアバターの腰(水平成分)へ移す
             var motionHipsHorizontal = new Vector3(motionHipsPosition.x, 0f, motionHipsPosition.z);
@@ -452,12 +467,26 @@ namespace VMC
             return new Pose(rootPosition + rootRotation * offset, rootRotation * turn);
         }
 
-        /// <summary>回転の水平方向(ヨー)の角度。真上・真下を向いている場合は上方向ベクトルで代用する</summary>
-        private static float GetYaw(Quaternion rotation)
+        /// <summary>
+        /// レスト姿勢で体の正面(ルートの+Z)を向いていた腰ボーンのローカル軸。
+        /// 正規化されていないモデル(VRM1.0など)では腰ボーンのローカル+Zが体の正面とは限らないため、
+        /// モデル読み込み時の姿勢(defaultPoses)から求める。腰の親〜ルートの間のノードは動かない前提。
+        /// </summary>
+        private Vector3 GetHipsForwardAxis(Transform modelRoot, Transform modelHips)
         {
-            var forward = rotation * Vector3.forward;
-            if (forward.x * forward.x + forward.z * forward.z < 0.0001f) forward = rotation * Vector3.up;
-            return Mathf.Atan2(forward.x, forward.z) * Mathf.Rad2Deg;
+            if (defaultPoses == null || defaultPoses.TryGetValue(HumanBodyBones.Hips, out var restHips) == false || modelHips.parent == null)
+            {
+                return Vector3.forward;
+            }
+            var restHipsInRoot = Quaternion.Inverse(modelRoot.rotation) * modelHips.parent.rotation * restHips.rotation;
+            return Quaternion.Inverse(restHipsInRoot) * Vector3.forward;
+        }
+
+        /// <summary>方向ベクトルの水平方向(ヨー)の角度。真上・真下を向いている場合は0</summary>
+        private static float GetYaw(Vector3 direction)
+        {
+            if (direction.x * direction.x + direction.z * direction.z < 0.0001f) return 0f;
+            return Mathf.Atan2(direction.x, direction.z) * Mathf.Rad2Deg;
         }
 
         private bool IsDefaultPose(VirtualAvatar virtualAvatar, HumanBodyBones bone, Transform cloneBone)
