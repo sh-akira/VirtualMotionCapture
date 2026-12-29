@@ -186,7 +186,8 @@ namespace VMC
                     ulRestrictedToDevice = d.ulRestrictedToDevice
                 }).ToArray();
 
-                if (OpenVR.Compositor != null) OpenVR.Compositor.SetTrackingSpace(ETrackingUniverseOrigin.TrackingUniverseStanding);
+                // 2026/12/29 BeatSaberで後からばもきゃを起動したときにHMDの映像が乱れる問題のためコメントアウト。GetDeviceToAbsoluteTrackingPoseで設定するので、おそらくここで設定する必要はない
+                //if (OpenVR.Compositor != null) OpenVR.Compositor.SetTrackingSpace(ETrackingUniverseOrigin.TrackingUniverseStanding);
             }
 
             //すべてのActionSetに対して新しいイベントがないか更新する
