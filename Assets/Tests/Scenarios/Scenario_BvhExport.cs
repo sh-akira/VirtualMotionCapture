@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using UnityEngine;
 using UnityMemoryMappedFile;
 
@@ -75,6 +76,13 @@ namespace VMC.Tests
                 && text.Contains("Yrotation Xrotation Zrotation"),
                 "BVHの必須セクション(HIERARCHY/MOTION/Frames/Frame Time/回転チャンネル順)が揃っていません");
 
+            //読み込み時にフレーム時間がミリ秒に丸められると、30fpsで約1%短く、60fpsで約2%長くなり、曲とずれていく
+            yield return VerifyLength(context, result, bvhPath, lastFrame, recorder.Test_RecordFps);
+            //同じ内容でフレーム時間だけ60fpsにしたもの(他のソフトが書き出すBVHの代わり)
+            var bvh60Path = context.OutputPath($"{Name}.{context.ModelKey}.60fps.bvh");
+            File.WriteAllText(bvh60Path, Regex.Replace(text, @"Frame Time: \S+", "Frame Time: 0.01666667"));
+            yield return VerifyLength(context, result, bvh60Path, lastFrame, 60f);
+
             //--- 4. 記録データのプレビューを基準にする ---
             context.Log("4. 記録データのプレビュー取得");
             context.SetReceiverActive(receiver, false);
@@ -112,6 +120,24 @@ namespace VMC.Tests
             Debug.Log($"[VMCTest] BVH往復誤差: プレビュー比 最大{maxEnd:F2}度 @ {worstEnd} / 実姿勢比 最大{maxRecorded:F2}度 @ {worstRecorded}");
 
             player.Stop();
+        }
+
+        /// <summary>
+        /// 一覧に出す情報と、実際に再生するAnimationClipの両方が、ファイル通りの長さになっているか
+        /// </summary>
+        private static IEnumerator VerifyLength(VMCTestContext context, VMCTestResult result, string path, int lastFrame, float fps)
+        {
+            var expected = lastFrame / fps;
+            var info = LoadedMotion.ReadInfo(path);
+            var loading = LoadedMotion.LoadAsync(path);
+            yield return context.Await(loading);
+            using var motion = loading.Result;
+
+            result.CheckThat($"BVHの長さ({fps:F0}fps)",
+                Mathf.Abs(info.Length - expected) < 0.001f && Mathf.Abs(motion.Length - expected) < 0.001f
+                && Mathf.Abs(info.FrameRate - fps) < 0.05f && Mathf.Abs(motion.FrameRate - fps) < 0.05f,
+                $"ファイルの長さと違います(長さ {expected:F4}秒 -> 一覧 {info.Length:F4}秒 / 再生 {motion.Length:F4}秒、" +
+                $"fps {fps:F2} -> 一覧 {info.FrameRate:F2} / 再生 {motion.FrameRate:F2})");
         }
     }
 }

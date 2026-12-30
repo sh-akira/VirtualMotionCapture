@@ -119,6 +119,9 @@ namespace VMC.Tests
                 $"VRMAが書き出されていません({vrmaPath})");
             if (fileInfo.Exists == false) yield break;
 
+            //フレーム時刻がミリ秒に丸められると、30fpsで約1%短く、60fpsで約2%長くなり、曲とずれていく
+            VerifyLength(result, recorder, vrmaPath);
+
             //--- 7. 比較の基準として、記録データそのもののプレビューを取る ---
             //プレビューもVRMA再生も同じHumanPose経由なので、両者の差はVRMAの書き出し/読み込みの精度だけになる。
             //これで「ファイル形式の往復」と「マッスル空間のリターゲット誤差」を切り分けられる。
@@ -182,6 +185,31 @@ namespace VMC.Tests
             result.CheckSnapshot(context, replayB);
 
             player.Stop();
+
+            //--- 10. 既定の60fpsで記録したときの長さ ---
+            context.Log("10. 60fpsの記録の長さ");
+            Settings.Current.MotionRecord_Fps = 60;
+            recorder.StartRecording();
+            yield return context.Step(40);
+            recorder.StopRecording();
+            yield return context.Step(2);
+            var vrma60Path = context.OutputPath($"{Name}.{context.ModelKey}.60fps.vrma");
+            recorder.Test_SaveRecording(vrma60Path, 0, 0, recorder.Test_RecordedFrameCount - 1);
+            yield return context.Step(2);
+            VerifyLength(result, recorder, vrma60Path);
+        }
+
+        /// <summary>
+        /// 保存したVRMAの長さとフレームレートが、記録したものと同じか
+        /// </summary>
+        private static void VerifyLength(VMCTestResult result, MotionRecorder recorder, string path)
+        {
+            var fps = recorder.Test_RecordFps;
+            var expected = (recorder.Test_RecordedFrameCount - 1) / fps;
+            var info = LoadedMotion.ReadInfo(path);
+            result.CheckThat($"VRMAの長さ({fps:F0}fps)",
+                expected > 0f && Mathf.Abs(info.Length - expected) < 0.001f && Mathf.Abs(info.FrameRate - fps) < 0.05f,
+                $"記録した長さと違います(長さ {expected:F4}秒 -> {info.Length:F4}秒 / fps {fps:F2} -> {info.FrameRate:F2})");
         }
 
         /// <summary>
