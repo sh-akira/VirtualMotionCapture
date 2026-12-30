@@ -606,10 +606,10 @@ namespace VMC
                         }
 
                         //全フレームをサンプリングする
-                        var frameTime = TimeSpan.FromSeconds(1.0 / recordFps);
-                        var time = default(TimeSpan);
-                        for (int i = startFrame; i <= endFrame; i++, time += frameTime)
+                        for (int i = startFrame; i <= endFrame; i++)
                         {
+                            //TimeSpan.FromSecondsはミリ秒に丸められる(60fpsが17ms間隔になり約2%長くなる)ため、フレーム番号からTick単位で求める
+                            var time = TimeSpan.FromTicks((long)Math.Round((i - startFrame) * (double)TimeSpan.TicksPerSecond / recordFps));
                             currentFrame = i;
                             ApplyFrameToSkeleton(i, saveMotion);
                             if (lookAtNode != null)

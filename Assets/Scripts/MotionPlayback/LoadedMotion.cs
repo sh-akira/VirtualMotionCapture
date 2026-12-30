@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using UniGLTF;
 using UnityEngine;
@@ -138,8 +140,7 @@ namespace VMC
 
             if (Path.GetExtension(path).ToLower() == ".bvh")
             {
-                var context = new UniHumanoid.BvhImporterContext();
-                context.Parse(path, File.ReadAllText(path)); //Load()はしない(階層生成なし=軽量)
+                var context = ParseBvh(path); //Load()はしない(階層生成なし=軽量)
                 info.IsVrma = false;
                 var frameSec = context.Bvh.FrameTime.TotalSeconds;
                 info.FrameCount = context.Bvh.FrameCount;
@@ -210,10 +211,30 @@ namespace VMC
             }
         }
 
+        /// <summary>
+        /// BVHを解析する(階層やAnimationClipの生成はLoad()で行う)。
+        /// UniVRMはFrame TimeをTimeSpan.FromSecondsで保持し、ミリ秒に丸められる(60fpsが17ms間隔になり約2%遅くなる)。
+        /// AnimationClipもこの値から作られるので、Load()の前にファイルの値を入れ直す。
+        /// </summary>
+        private static UniHumanoid.BvhImporterContext ParseBvh(string path)
+        {
+            var source = File.ReadAllText(path);
+            var context = new UniHumanoid.BvhImporterContext();
+            context.Parse(path, source);
+
+            var match = Regex.Match(source, @"Frame Time:\s*(\S+)");
+            if (match.Success && double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+            {
+                //setterがprivateなのでリフレクションで設定する
+                var frameTime = TimeSpan.FromTicks((long)Math.Round(seconds * TimeSpan.TicksPerSecond));
+                typeof(UniHumanoid.Bvh).GetProperty(nameof(UniHumanoid.Bvh.FrameTime)).SetValue(context.Bvh, frameTime);
+            }
+            return context;
+        }
+
         private void LoadBvh(string path)
         {
-            var context = new UniHumanoid.BvhImporterContext();
-            context.Parse(path, File.ReadAllText(path));
+            var context = ParseBvh(path);
             context.Load();
 
             Root = context.Root;
